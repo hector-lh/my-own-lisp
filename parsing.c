@@ -12,7 +12,7 @@ typedef struct lenv lenv;
 
 // Lisp Value
 
-// Create an enumeration of possible lval types
+// Create an enumeration of possible lval typ
 enum { LVAL_ERR, LVAL_NUM, LVAL_SYM, 
        LVAL_FUN, LVAL_SEXPR, LVAL_QEXPR }; 
 
@@ -21,20 +21,13 @@ typedef lval*(*lbuiltin)(lenv*, lval*);
 struct lval {
     int type;
     long num;
-    // Errorr and Symbol types have some string data
     char* err;
     char* sym;
     lbuiltin fun;
-    // Count and Pointer
     int count;
     lval** cell;
 };
 
-struct lenv {
-    int count;
-    char** syms;
-    lval** vals;
-};
 
 // Construct a pointer to a new Number lval
 lval* lval_num(long x) {
@@ -45,11 +38,26 @@ lval* lval_num(long x) {
 }
 
 // Construct  a pointer to a new Erro lval
-lval* lval_err(char* m) {
+lval* lval_err(char* fmt, ...) {
     lval* v = malloc(sizeof(lval));
     v->type = LVAL_ERR;
-    v->err = malloc(strlen(m) + 1);
-    strcpy(v->err, m);
+    
+    // Create a va list and initialize it
+    va_list va;
+    va_start(va, fmt);
+    
+    // Allocate 512 bytes of space
+    v->err = malloc(512);
+    
+    // printf the error string with a maximum of 511 characters
+    vsnprintf(v->err, 511, fmt, va);
+    
+    // Reallocate to number of bytes actually used
+    v->err = realloc(v->err, strlen(v->err)+1);
+    
+    // Cleanup our va list
+    va_end(va);
+    
     return v;
 }
 
@@ -92,71 +100,25 @@ void lval_del(lval* v) {
     switch (v->type) {
         // Do nothing special for number type
         case LVAL_NUM: break;
-
+        
         // For Err or Sym free the string data
         case LVAL_ERR: free(v->err); break;
         case LVAL_SYM: free(v->sym); break;
-
+        
         case LVAL_FUN: break;
-
+        
         // If Qexpr or Sexpr then delete all elements inside
         case LVAL_QEXPR:
         case LVAL_SEXPR:
-            for (int i = 0; i < v->count; i++) {
-                lval_del(v->cell[i]);
-            }
-            // Also free the memory allocated ot contain the pointers
-            free(v->cell);
+        for (int i = 0; i < v->count; i++) {
+            lval_del(v->cell[i]);
+        }
+        // Also free the memory allocated ot contain the pointers
+        free(v->cell);
         break;
     }
     // Free the memory allocated for the "lval" sruct itself
     free(v);
-}
-
-lval* lval_read_num(mpc_ast_t* t) {
-    errno = 0;
-    long x = strtol(t->contents, NULL, 10);
-    return errno != ERANGE ? lval_num(x) : lval_err("invalid number");
-}
-
-lval* lval_add(lval* v, lval* x) {
-    v->count++;
-    v->cell = realloc(v->cell, sizeof(lval*) * v->count);
-    v->cell[v->count-1] = x;
-    return v;
-}
-
-lval* lval_join(lval* x, lval* y) {
-    for (int i = 0; i < y->count; i++) {
-        x = lval_add(x, y->cell[i]);
-    }
-    free(y->cell);
-    free(y);
-    return x;
-}
-
-lval* lval_read(mpc_ast_t* t) {
-    // If symbol or Number return conversion to that type
-    if (strstr(t->tag, "number")) { return lval_read_num(t); }
-    if (strstr(t->tag, "symbol")) { return lval_sym(t->contents); }
-
-    // If root (>), sexpr, qexpr then create empty list
-    lval* x = NULL;
-    if (strcmp(t->tag, ">") == 0) { x = lval_sexpr(); }
-    if (strstr(t->tag, "sexpr"))  { x = lval_sexpr(); }
-    if (strstr(t->tag, "qexpr"))  { x = lval_qexpr(); }
-
-    // Fill this list with any valid expression contained within
-    for (int i = 0; i < t->children_num; i++) {
-        if (strcmp(t->children[i]->contents, "(") == 0) { continue; }
-        if (strcmp(t->children[i]->contents, ")") == 0) { continue; }
-        if (strcmp(t->children[i]->contents, "}") == 0) { continue; }
-        if (strcmp(t->children[i]->contents, "{") == 0) { continue; }
-        if (strcmp(t->children[i]->tag,  "regex") == 0) { continue; }
-        x = lval_add(x, lval_read(t->children[i]));
-    }
-
-    return x;
 }
 
 lval* lval_copy(lval* v) {
@@ -190,34 +152,22 @@ lval* lval_copy(lval* v) {
     return x;
 }
 
-lval* lenv_get(lenv* e, lval* k) {
-    // Iterate over all items in environment
-    for (int i = 0; i < e->count; i++) {
-        // Check if the stored string matches the symbol string
-        // If it does, return a copy of the value
-        if (strcmp(e->syms[i], k->sym) == 0) {
-            return lval_copy(e->vals[i]);
-        }
-    }
-    // If no symbol found return error
-    return lval_err("unbbound symbol!");
-}
-
-lval* lval_eval_sexpr(lenv* e, lval* v);
-
-lval* lval_eval(lenv* e, lval* v) {
-    if(v->type == LVAL_SYM) {
-        lval* x = lenv_get(e, v);
-        lval_del(v);
-        return x;
-    }
-    if (v->type == LVAL_SEXPR) { return lval_eval_sexpr(e, v); }
+lval* lval_add(lval* v, lval* x) {
+    v->count++;
+    v->cell = realloc(v->cell, sizeof(lval*) * v->count);
+    v->cell[v->count-1] = x;
     return v;
 }
 
-#define LASSERT(args, cond, err) \
-    if (!(cond)) { lval_del(args); return lval_err(err); }
-    
+lval* lval_join(lval* x, lval* y) {
+    for (int i = 0; i < y->count; i++) {
+        x = lval_add(x, y->cell[i]);
+    }
+    free(y->cell);
+    free(y);
+    return x;
+}
+
 lval* lval_pop(lval* v, int i) {
     // Find the item at "i"
     lval* x = v->cell[i];
@@ -240,6 +190,185 @@ lval* lval_take(lval* v, int i) {
     return x;
 }
 
+void lval_print(lval* v);
+
+// Print an "lval"
+void lval_print_expr(lval* v, char open, char close) {
+    putchar(open);
+    for (int i = 0; i < v->count; i++) {
+        // Print Value contained within
+        lval_print(v->cell[i]);
+
+        // Don't print trailing space if last element
+        if (i != (v->count-1)) {
+            putchar(' ');
+        }
+    }
+    putchar(close);
+}
+
+void lval_print(lval* v) {
+    switch (v->type) {
+        case LVAL_NUM:   printf("%li", v->num); break;
+        case LVAL_ERR:   printf("Error: %s", v->err); break;
+        case LVAL_SYM:   printf("%s", v->sym); break;
+        case LVAL_SEXPR: lval_print_expr(v, '(', ')'); break;
+        case LVAL_QEXPR: lval_print_expr(v, '{', '}'); break;
+        case LVAL_FUN: printf("<function>"); break;
+    }
+}
+
+void lval_println(lval* v) { lval_print(v); putchar('\n'); }
+
+char* ltype_name(int t) {
+    switch(t) {
+        case LVAL_FUN: return "Function";
+        case LVAL_NUM: return "Number";
+        case LVAL_ERR: return "Error";
+        case LVAL_SYM: return "Symbol";
+        case LVAL_SEXPR: return "S-Expression";
+        case LVAL_QEXPR: return "Q-Expression";
+        default: return "Unknown";
+    }
+}
+
+// Lisp Environment
+
+struct lenv {
+    int count;
+    char** syms;
+    lval** vals;
+};
+
+lenv* lenv_new(void) {
+    // Initialize struct
+    lenv* e = malloc(sizeof(lenv));
+    e->count = 0;
+    e->syms = NULL;
+    e->vals = NULL;
+    return e;
+}
+
+void lenv_del(lenv* e) {
+    // Iterate over all items in environment deleting them
+    for (int i = 0; i < e->count; i++) {
+        free(e->syms[i]);
+        lval_del(e->vals[i]);
+    }
+
+    // Free allocated memory for lists
+    free(e->syms);
+    free(e->vals);
+    free(e);
+}
+
+lval* lenv_get(lenv* e, lval* k) {
+    // Iterate over all items in environment
+    for (int i = 0; i < e->count; i++) {
+        // Check if the stored string matches the symbol string
+        // If it does, return a copy of the value
+        if (strcmp(e->syms[i], k->sym) == 0) {
+            return lval_copy(e->vals[i]);
+        }
+    }
+    // If no symbol found return error
+    return lval_err("Unbbound Symbol! '%s'", k->sym);
+}
+
+void lenv_put(lenv* e, lval* k, lval* v) {
+    // Iterate over all items in environment
+    // This is to see if variable already exists
+    for (int i = 0; i < e->count; i++) {
+        // If variable is found delete item at that position
+        // and replace with variable suplied by user
+        if (strcmp(e->syms[i], k->sym) == 0) {
+            lval_del(e->vals[i]);
+            e->vals[i] = lval_copy(v);
+            return;
+        }
+    }
+    // If no existing entry found, allocate space for new entry
+    e->count++;
+    e->vals = realloc(e->vals, sizeof(lval*) * e->count);
+    e->syms = realloc(e->syms, sizeof(char*) * e->count);
+
+    // Copy contents of lval and symbol string into new location
+    e->vals[e->count-1] = lval_copy(v);
+    e->syms[e->count-1] = malloc(strlen(k->sym)+1);
+    strcpy(e->syms[e->count-1], k->sym);
+}
+
+// Builtins
+
+#define LASSERT(args, cond, fmt, ...) \
+    if (!(cond)) { lval* err = lval_err(fmt, ##__VA_ARGS__); lval_del(args); return err; }
+
+#define LASSERT_TYPE(func, args, index, expect) \
+    LASSERT(args, args->cell[index]->type == expect, \
+        "Function '%s' passed incorrect type for argument %i. Got %s, Expected %s.", \
+        func, index, ltype_name(args->cell[index]->type), ltype_name(expect))
+
+#define LASSERT_NUM(func, args, num) \
+    LASSERT(args, args->count == num, \
+        "Function '%s' passed incorrect number of arguments. Got %i, Expected %i,", \
+        func, args->count, num)
+
+#define LASSERT_NOT_EMPTY(func, args, index) \
+    LASSERT(args, args->cell[index]->count != 0, \
+        "Function '%s', passed {} for argument %i.", func, index);
+
+lval* lval_eval(lenv* e, lval* v);
+
+lval* builtin_list(lenv* e, lval* a) {
+    a->type = LVAL_QEXPR;
+    return a;
+}
+
+lval* builtin_head(lenv* e, lval* a) {
+    // Check Error Conditions 
+    LASSERT_NUM("head", a, 1);
+    LASSERT_TYPE("head", a, 0, LVAL_QEXPR);
+    LASSERT_NOT_EMPTY("head", a, 0);
+
+    lval* v = lval_take(a, 0);
+    while (v->count > 1) { lval_del(lval_pop(v, 1)); }
+    return v;
+}
+
+lval* builtin_tail(lenv* e, lval* a) {
+    LASSERT_NUM("tail", a, 1);
+    LASSERT_TYPE("tail", a, 0, LVAL_QEXPR);
+    LASSERT_NOT_EMPTY("tail", a, 0);
+
+    lval* v = lval_take(a, 0);
+    lval_del(lval_pop(v, 0));
+    return v;
+}
+
+lval* builtin_eval(lenv* e, lval* a) {
+    LASSERT_NUM("eval", a, 1);
+    LASSERT_TYPE("eval", a, 0, LVAL_QEXPR);
+    
+    lval* x = lval_take(a, 0);
+    x->type = LVAL_SEXPR;
+    return lval_eval(e, x);
+}
+
+lval* builtin_join(lenv* e, lval* a) {
+    for (int i = 0; i < a->count; i++) {
+        LASSERT_TYPE("join", a, i, LVAL_QEXPR);
+    }
+
+    lval* x = lval_pop(a, 0);
+
+    while (a->count) {
+        x = lval_join(x, lval_pop(a, 0));
+    }
+    
+    lval_del(a);
+    return x;
+}
+
 long power(long base, long exp) {
     if (exp < 0) { return 0; }
     long result = 1;
@@ -254,13 +383,9 @@ long power(long base, long exp) {
 lval* builtin_op(lenv* e, lval* a, char* op) {
     // Ensure all arguments are numbers
     for(int i = 0; i < a->count; i++) {
-        if (a->cell[i]->type != LVAL_NUM) {
-            lval_del(a);
-            return lval_err("Cannot operate on a non-number!");
-        }
+        LASSERT_TYPE(op, a, i, LVAL_NUM)
     }
 
-    // Pop the first element
     lval* x = lval_pop(a, 0);
 
     // If no arguments and sub then perform unary negation
@@ -295,7 +420,8 @@ lval* builtin_op(lenv* e, lval* a, char* op) {
         lval_del(y);
     }
 
-    lval_del(a); return x;
+    lval_del(a); 
+    return x;
 }
 
 lval* builtin_add(lenv* e, lval* a) {
@@ -326,96 +452,33 @@ lval* builtin_max(lenv* e, lval* a) {
     return builtin_op(e, a, "max");
 }
 
-lval* builtin_head(lenv* e, lval* a) {
-    // Check Error Conditions 
-    LASSERT(a, a-> count == 1,
-        "Fucntion 'head' passed too many arguments!");
-    LASSERT(a, a->cell[0]->type == LVAL_QEXPR,
-        "Function 'head' passed incorrect type!");
-    LASSERT(a, a->cell[0]->count != 0,
-        "Fucntion 'head' passed {}");
+lval* builtin_def(lenv* e, lval* a) {
+    LASSERT_TYPE("def", a, 0, LVAL_QEXPR)
 
-    lval* v = lval_take(a, 0);
-    while (v->count > 1) { lval_del(lval_pop(v, 1)); }
-    return v;
-}
+    // First argument is a symbol list
+    lval* syms = a->cell[0];
 
-lval* builtin_tail(lenv* e, lval* a) {
-    LASSERT(a, a->count == 1,
-        "Function 'tail' passed too many arguments!");
-    LASSERT(a, a->cell[0]->type == LVAL_QEXPR,
-        "Function 'tail' passed incorrect type!");
-    LASSERT(a, a->cell[0]->count != 0,
-        "Funcction 'tail' passed {}");
-
-    lval* v = lval_take(a, 0);
-    lval_del(lval_pop(v, 0));
-    return v;
-}
-
-lval* builtin_list(lenv* e, lval* a) {
-    a->type = LVAL_QEXPR;
-    return a;
-}
-
-lval* builtin_eval(lenv* e, lval* a) {
-    LASSERT(a, a->count == 1,
-        "Function 'eval' passed too many arguments!");
-    LASSERT(a, a->cell[0]->type == LVAL_QEXPR,
-        "Function 'eval' passed incorrect type!");
-    
-    lval* x = lval_take(a, 0);
-    x->type = LVAL_SEXPR;
-    return lval_eval(e, x);
-}
-
-lval* builtin_join(lenv* e, lval* a) {
-    for (int i = 0; i < a->count; i++) {
-        LASSERT(a, a->cell[i]->type == LVAL_QEXPR,
-            "Function 'join' passed incorrect type.");
+    // Ensure all elements of first list are symbols
+    for (int i = 0; i < syms->count; i++) {
+        LASSERT(a, syms->cell[i]->type == LVAL_SYM,
+            "Function 'def' cannot define non-symbol. "
+            "Got %s, Expected %s.",
+            ltype_name(syms->cell[i]->type), ltype_name(LVAL_SYM));
     }
 
-    lval* x = lval_pop(a, 0);
+    // Check for correct number of symbols and values
+    LASSERT(a, syms->count == a->count-1,
+        "Function 'def' passed too many arguments for symbols. "
+        "Got %i, Expected %i.",
+        syms->count, a->count-1);
 
-    while (a->count) {
-        x = lval_join(x, lval_pop(a, 0));
+    // Assign copies of values to symbols
+    for (int i = 0; i < syms->count; i++) {
+        lenv_put(e, syms->cell[i], a->cell[i+1]);
     }
-    
+
     lval_del(a);
-    return x;
-}
-
-void lenv_del(lenv* e) {
-    for (int i = 0; i < e->count; i++) {
-        free(e->syms[i]);
-        lval_del(e->vals[i]);
-    }
-    free(e->syms);
-    free(e->vals);
-    free(e);
-}
-
-void lenv_put(lenv* e, lval* k, lval* v) {
-    // Iterate over all items in environment
-    // This is to see if variable already exists
-    for (int i = 0; i < e->count; i++) {
-        // If variable is found delete item at that position
-        // and replace with variable suplied by user
-        if (strcmp(e->syms[i], k->sym) == 0) {
-            lval_del(e->vals[i]);
-            e->vals[i] = lval_copy(v);
-            return;
-        }
-    }
-    // If no existing entry found, allocate space for new entry
-    e->count++;
-    e->vals = realloc(e->vals, sizeof(lval*) * e->count);
-    e->syms = realloc(e->syms, sizeof(char*) * e->count);
-
-    // Copy contents of lval and symbol string into new location
-    e->vals[e->count-1] = lval_copy(v);
-    e->syms[e->count-1] = malloc(strlen(k->sym)+1);
-    strcpy(e->syms[e->count-1], k->sym);
+    return lval_sexpr();
 }
 
 void lenv_add_builtin(lenv* e, char* name, lbuiltin func) {
@@ -426,6 +489,9 @@ void lenv_add_builtin(lenv* e, char* name, lbuiltin func) {
 }
 
 void lenv_add_builtins(lenv* e) {
+    // Variable functions
+    lenv_add_builtin(e, "def", builtin_def);
+
     // List functions
     lenv_add_builtin(e, "list", builtin_list);
     lenv_add_builtin(e, "head", builtin_head);
@@ -443,34 +509,8 @@ void lenv_add_builtins(lenv* e) {
     lenv_add_builtin(e, "max", builtin_max);
 }
 
-lval* builtin_def(lenv* e, lval* a) {
-    LASSERT(a, a->cell[0]->type == LVAL_QEXPR,
-        "Function 'def' passed incorrect type!");
+// Evaluation
 
-    // First argument is a symbol list
-    lval* syms = a->cell[0];
-
-    // Ensure all elements of first list are symbols
-    for (int i = 0; i < syms->count; i++) {
-        LASSERT(a, syms->cell[i]->type == LVAL_SYM,
-            "Function 'def' cannot define non-symbol");
-    }
-
-    // Check for correct number of symbols and values
-    LASSERT(a, syms->count == a->count-1,
-        "Function 'def' cannot define incorrect "
-        "number of values to symbols");
-
-    // Assign copies of values to symbols
-    for (int i = 0; i < syms->count; i++) {
-        lenv_put(e, syms->cell[i], a->cell[i+1]);
-    }
-
-    lval_del(a);
-    return lval_sexpr();
-}
-
-// Evaluate sexppr
 lval* lval_eval_sexpr(lenv* e, lval* v) {
     // Evaluate Children
     for (int i = 0; i < v->count; i++) {
@@ -489,8 +529,12 @@ lval* lval_eval_sexpr(lenv* e, lval* v) {
     // Ensure first element is a function after evaluation
     lval* f = lval_pop(v, 0);
     if (f->type != LVAL_FUN) {
+        lval* err = lval_err(
+            "S-Ecpression starts with incorrect type. "
+            "Got %s, Expected %s.",
+            ltype_name(f->type), ltype_name(LVAL_FUN));
         lval_del(v); lval_del(f);
-        return lval_err("First element is not a function");
+        return err;
     }
 
     // If so call a function to get the result
@@ -499,43 +543,49 @@ lval* lval_eval_sexpr(lenv* e, lval* v) {
     return result;
 }
 
-void lval_print(lval* v);
-
-// Print an "lval"
-void lval_expr_print(lval* v, char open, char close) {
-    putchar(open);
-    for (int i = 0; i < v->count; i++) {
-        // Print Value contained within
-        lval_print(v->cell[i]);
-
-        // Don't print trailing space if last element
-        if (i != (v->count-1)) {
-            putchar(' ');
-        }
+lval* lval_eval(lenv* e, lval* v) {
+    if(v->type == LVAL_SYM) {
+        lval* x = lenv_get(e, v);
+        lval_del(v);
+        return x;
     }
-    putchar(close);
+    if (v->type == LVAL_SEXPR) { return lval_eval_sexpr(e, v); }
+    return v;
 }
 
-void lval_print(lval* v) {
-    switch (v->type) {
-        case LVAL_NUM:   printf("%li", v->num); break;
-        case LVAL_ERR:   printf("Error: %s", v->err); break;
-        case LVAL_SYM:   printf("%s", v->sym); break;
-        case LVAL_SEXPR: lval_expr_print(v, '(', ')'); break;
-        case LVAL_QEXPR: lval_expr_print(v, '{', '}'); break;
-        case LVAL_FUN: printf("<function>"); break;
+// Reading
+
+lval* lval_read_num(mpc_ast_t* t) {
+    errno = 0;
+    long x = strtol(t->contents, NULL, 10);
+    return errno != ERANGE ? lval_num(x) : lval_err("invalid number");
+}
+
+lval* lval_read(mpc_ast_t* t) {
+    // If symbol or Number return conversion to that type
+    if (strstr(t->tag, "number")) { return lval_read_num(t); }
+    if (strstr(t->tag, "symbol")) { return lval_sym(t->contents); }
+
+    // If root (>), sexpr, qexpr then create empty list
+    lval* x = NULL;
+    if (strcmp(t->tag, ">") == 0) { x = lval_sexpr(); }
+    if (strstr(t->tag, "sexpr"))  { x = lval_sexpr(); }
+    if (strstr(t->tag, "qexpr"))  { x = lval_qexpr(); }
+
+    // Fill this list with any valid expression contained within
+    for (int i = 0; i < t->children_num; i++) {
+        if (strcmp(t->children[i]->contents, "(") == 0) { continue; }
+        if (strcmp(t->children[i]->contents, ")") == 0) { continue; }
+        if (strcmp(t->children[i]->contents, "}") == 0) { continue; }
+        if (strcmp(t->children[i]->contents, "{") == 0) { continue; }
+        if (strcmp(t->children[i]->tag,  "regex") == 0) { continue; }
+        x = lval_add(x, lval_read(t->children[i]));
     }
+
+    return x;
 }
 
-void lval_println(lval* v) { lval_print(v); putchar('\n'); }
-
-lenv* lenv_new(void) {
-    lenv* e = malloc(sizeof(lenv));
-    e->count = 0;
-    e->syms = NULL;
-    e->vals = NULL;
-    return e;
-}
+// Main
 
 int main(int argc, char** argv) {
     // Create some parsers
@@ -550,7 +600,7 @@ int main(int argc, char** argv) {
     mpca_lang(MPCA_LANG_DEFAULT,
         "                                                                    \
          number   : /-?[0-9]+/ ;                                             \
-         symbol   : /[a-zA-Z0-9_+\\-*\\/\\\\=<>!&]+/ ;                       \
+         symbol   : /[a-zA-Z0-9_+\\-*\\/\\\\=<>!&^]+/ ;                       \
          sexpr    : '(' <expr>* ')' ;                                        \
          qexpr    : '{' <expr>* '}' ;                                        \
          expr     : <number> | <symbol> | <sexpr> | <qexpr> ;                \
@@ -563,9 +613,9 @@ int main(int argc, char** argv) {
 
     lenv*e = lenv_new();
     lenv_add_builtins(e);
-    lenv_add_builtin(e, "def", builtin_def);
 
     while (1) {
+        
         char* input = readline("lispy> ");
         add_history(input);
 
